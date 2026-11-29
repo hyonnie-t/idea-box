@@ -39,8 +39,9 @@ function bind() {
   $('#style-close').addEventListener('click', () => $('#style').close());
   $('#style-undo').addEventListener('click', undo);
   $('#style-card').addEventListener('click', (e) => { const b = e.target.closest('[data-p]'); if (b && !b.disabled) answer(b.dataset.p); });
-  $('#style').addEventListener('keydown', (e) => {
-    if (e.target.closest('textarea') || e.altKey || e.ctrlKey || e.metaKey) return;
+  // 카드를 갈아 끼우면 누른 단추가 사라져 포커스가 body로 빠진다 → 창이 아니라 문서에서 듣고 창이 열렸을 때만 받는다
+  document.addEventListener('keydown', (e) => {
+    if (!$('#style').open || e.target.closest?.('textarea, input') || e.altKey || e.ctrlKey || e.metaKey) return;
     const x = picks[cur]; if (!x) return;
     const k = e.key.toLowerCase();
     if (x.k === 'sc' && /^[1-4]$/.test(k)) { e.preventDefault(); answer(k); }
@@ -68,6 +69,7 @@ function show(dir = 0) {
   const note = $('#style-note');
   note.value = '';
   $('#style-note-box').hidden = !q.length;
+  $('#style-note-box').open = false; // 카드마다 한 마디 칸을 닫고 비운다
   if (!q.length) {
     cur = '';
     card.className = 'st-card st-empty';
