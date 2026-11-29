@@ -59,8 +59,9 @@ function update(obj) {
 }
 
 // ---------- 순수 함수(시험 가능) ----------
-// 실명처럼 보이는 말(○○○ 학생·○○이가)·열쇠·전화번호를 막는다. 완벽하지 않으니 올리는 쪽이 먼저 가린다.
-const BLOCK = [/\b(sk|AIza|ghp_|github_pat_)[\w-]{10,}/, /\d{2,3}-\d{3,4}-\d{4}/, /(^|[^가-힣])[가-힣]{3}\s?(학생|군(?![가-힣])|양(?![가-힣]))/, /password|비밀번호\s*[:=]/i];
+// 실명처럼 보이는 말(○○○ 학생)·열쇠·전화번호를 막는다. 완벽하지 않으니 올리는 쪽이 먼저 가린다.
+// 세 글자 끝이 토씨(엔·은·는·이·가·을·를·의·도·에·과·와·고·서·로·며·들)면 이름이 아니다 — «이번 학기엔 학생들한테»를 막던 것(2026-11-29)
+const BLOCK = [/\b(sk|AIza|ghp_|github_pat_)[\w-]{10,}/, /\d{2,3}-\d{3,4}-\d{4}/, /(^|[^가-힣])[가-힣]{2}(?![은는이가을를의도에엔과와고서로며들])[가-힣]\s?(학생|군(?![가-힣])|양(?![가-힣]))/, /password|비밀번호\s*[:=]/i];
 function blockedReason(s) { const hit = BLOCK.find((r) => r.test(String(s || ''))); return hit ? `막음(${hit.source.slice(0, 16)}…)` : ''; }
 const MAX = 300; // 문장 한 칸 글자 수 상한(폰 화면 카드)
 // 올릴 파일의 한 줄 → 저장 칸. rnd는 0~1(시험에서 고정).
@@ -164,6 +165,7 @@ function selfTest() {
   assert.equal(toPick({ h: 'h2', yes: '한 줄' }, 1, 0).pick.k, 'sc');
   assert.ok(toPick({ h: 'h2', yes: '김철수 학생이 웃었다' }, 1, 0).err);
   assert.ok(toPick({ h: 'h2', yes: '연락처 010-1234-5678' }, 1, 0).err);
+  assert.ok(!toPick({ h: 'h2', yes: '다들 어디까지 맡기는지 궁금하다', c: '이번 학기엔 학생들한테 맡겼다' }, 1, 0).err);
   assert.ok(toPick({ h: 'x y', yes: '가' }, 1, 0).err);
   assert.ok(toPick({ h: 'h2', yes: '' }, 1, 0).err);
   const g = aggregate({
