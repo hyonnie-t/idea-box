@@ -134,6 +134,22 @@
   </form>
 </dialog>
 
+<dialog class="sheet style-sheet" id="style" aria-labelledby="style-title">
+  <form method="dialog">
+    <h2 id="style-title">✍️ 문장 고르기 <span class="st-prog" id="style-prog"></span></h2>
+    <p class="pick-help">클로드가 효니 말투를 맞혀 보려고 물어요. 고른 것은 다음 초안을 쓸 때 읽어 가요.</p>
+    <div class="st-card" id="style-card" aria-live="polite"></div>
+    <details class="st-note" id="style-note-box">
+      <summary>한 마디 남기기</summary>
+      <textarea id="style-note" rows="2" maxlength="300" aria-label="고른 이유 한 마디(안 써도 돼요)" placeholder="안 써도 돼요"></textarea>
+    </details>
+    <div class="sheet-foot">
+      <button type="button" class="text-btn" id="style-undo" hidden>방금 것 되돌리기</button>
+      <button type="button" class="text-btn" id="style-close">닫기</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog class="sheet" id="edit" aria-labelledby="edit-title">
   <form id="edit-form">
     <h2 id="edit-title">쪽지 고치기</h2>

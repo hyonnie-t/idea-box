@@ -2,6 +2,7 @@
 // 보낼 쪽지는 먼저 이 기기(localStorage 우편함)에 넣고 Firebase에 올라가면 뺀다 — 인터넷이 끊겨도 쪽지를 잃지 않게.
 import * as fb from './fb.js';
 import { shrink, newPicKey, MAX_PICS } from './pics.js';
+import { startStyle, openStyle, styleCount } from './style.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -107,6 +108,14 @@ function demoStore() {
   const pics = { d2: { pdemo: demoPic } };
   let cb = () => {};
   const emit = () => setTimeout(() => cb(structuredClone(data)), 120);
+  const style = {
+    s1: { k: 'ab', h: 'h01', q: '서평 문단 끝', c: '처음엔 제목이 너무 거창하다고 생각했다.', a: '그런데 끝까지 읽고 나니 그 제목밖에 없었겠다 싶었다...', b: '그런데 끝까지 읽고 나니 생각이 바뀌었다. 제목이 곧 책이었다.', hy: 'a', at: now - 3600e3 },
+    s2: { k: 'ab', h: 'h04', q: '의견 글 첫 줄', a: '요즘 교사의 권리에 대한 논의가 활발하게 이루어지고 있다.', b: '나는 «선생님이 참아야지»라는 말을 정말 싫어한다.', hy: 'b', at: now - 3500e3 },
+    s3: { k: 'sc', h: 'h02', q: '인스타 감상 맺음', a: '책장을 덮고 한참 멍하니 있었던 거 같다 🥲', at: now - 3400e3 },
+    s0: { k: 'ab', h: 'h01', q: '이미 답한 것(안 보임)', a: '가', b: '나', hy: 'a', p: 'a', pat: now - 60e3, at: now - 7200e3 },
+  };
+  let styleCb = () => {};
+  const emitStyle = () => setTimeout(() => styleCb(structuredClone(style)), 120);
   const wait = () => new Promise((r) => setTimeout(r, 150));
   return {
     async watch(f) { cb = f; emit(); },
@@ -123,6 +132,9 @@ function demoStore() {
       emit();
     },
     async remove(id) { delete data[id]; delete pics[id]; emit(); },
+    // 문장 고르기 데모(tools/style.js가 올리는 꼴): 둘 중 고르기 2 · 점수 1 · 이미 답한 것 1
+    async watchStyle(f) { styleCb = f; emitStyle(); },
+    async patchStyle(id, part) { await wait(); const o = (style[id] = { ...style[id] }); for (const [k, v] of Object.entries(part)) { if (v === null) delete o[k]; else o[k] = v; } emitStyle(); },
     async putPics(id, p) { await wait(); pics[id] = { ...pics[id], ...p }; },
     async dropPics(id, keys) { for (const k of keys) delete pics[id]?.[k]; },
     async getPic(id, k, size) { await wait(); return pics[id]?.[k]?.[size] || ''; },
@@ -193,7 +205,7 @@ async function start() {
 }
 function offlineStore() {
   const no = () => Promise.reject(new Error('offline'));
-  return { offline: true, async watch(cb) { cb({}); }, create: no, patch: no, remove: no, putPics: no, dropPics: no, getPic: no, runners: no, runLog: no, boards: no };
+  return { offline: true, async watch(cb) { cb({}); }, create: no, patch: no, remove: no, putPics: no, dropPics: no, getPic: no, runners: no, runLog: no, boards: no, async watchStyle(cb) { cb({}); }, patchStyle: no };
 }
 
 function gate(msg = '') {
@@ -214,6 +226,7 @@ async function open(s) {
   try {
     await store.watch((v) => { ideas = buryDeleted(v); gotData = !store.offline; /* 끊긴 채 연 빈 자료로는 처음 접기 기본값을 정하지 않음 */ if (!isDemo && !store.offline) status(''); render(); flush(); maybeReport(); }, () => status('쪽지를 불러오지 못했어요. 새로고침해 주세요.'));
   } catch (e) { status('쪽지를 불러오지 못했어요. 인터넷을 확인해 주세요.'); }
+  startStyle(store, { onChange: () => render(), say: toast }); // 문장 고르기 — «내 차례» 띠에 한 줄
   render();
   flush();
 }
@@ -604,8 +617,10 @@ function renderTurn(items) {
   const rank = (x) => (isAsk(x) && !x.src ? 0 : isRep(x) ? 1 : isAsk(x) ? 2 : 3);
   const list = items.filter(isMine).sort((a, b) => rank(a) - rank(b) || (b.rep || b.rat || b.at) - (a.rep || a.rat || a.at));
   const box = $('#turn');
-  box.hidden = !list.length;
-  if (!list.length) { box.innerHTML = ''; return; }
+  // 문장 고르기(2026-11-29): 남은 문장이 있으면 띠 맨 아래 한 줄(찾는 중엔 숨김 — 쪽지 찾기와 상관없음)
+  const sc = query.trim() ? 0 : styleCount();
+  box.hidden = !list.length && !sc;
+  if (!list.length && !sc) { box.innerHTML = ''; return; }
   const shown = turnOpen || query.trim() ? list : list.slice(0, 3);
   const item = (x) => {
     const lc = lastClaude(x);
@@ -616,12 +631,17 @@ function renderTurn(items) {
       <span class="turn-ico" aria-hidden="true">${kind[1]}</span><span class="turn-txt"><span class="turn-t">${esc(firstLine(x.t).replace(/^⚠️\s*/, '') || '(사진 쪽지)')}</span><span class="turn-s">${esc(kind[2])}</span></span><span class="turn-go" aria-hidden="true">${isWarn(x) && !isAsk(x) ? '현황 보기' : '답하기'}</span>
     </button></li>`;
   };
-  box.innerHTML = `<h2 class="turn-head">🙋 내 차례 <b>${list.length}</b><span class="turn-help">클로드가 물었거나 답장을 달았어요</span></h2>
-    <ul class="turn-list">${shown.map(item).join('')}</ul>
+  const styleRow = sc ? `<li><button type="button" class="turn-item st" data-act="style">
+      <span class="turn-ico" aria-hidden="true">✍️</span><span class="turn-txt"><span class="turn-t">문장 고르기 ${sc}개</span><span class="turn-s">어느 쪽이 더 나 같은지 골라 주세요</span></span><span class="turn-go" aria-hidden="true">고르기</span>
+    </button></li>` : '';
+  // 머리 숫자는 «내 차례» 거르기 칩과 같게 쪽지만 센다(문장 고르기는 줄 안에 숫자가 따로 있음)
+  box.innerHTML = `<h2 class="turn-head">🙋 내 차례 ${list.length ? `<b>${list.length}</b>` : ''}<span class="turn-help">클로드가 물었거나 답장을 달았어요</span></h2>
+    <ul class="turn-list">${shown.map(item).join('')}${styleRow}</ul>
     ${list.length > 3 && !query.trim() ? `<button type="button" class="done-toggle turn-more" data-act="turnfold" aria-expanded="${turnOpen}">${turnOpen ? '접기' : `${list.length - 3}개 더 보기`}</button>` : ''}`;
 }
 function onTurnClick(e) {
   if (e.target.closest('[data-act="turnfold"]')) { turnOpen = !turnOpen; return render(); }
+  if (e.target.closest('[data-act="style"]')) return openStyle();
   const b = e.target.closest('[data-tid]');
   if (!b) return;
   const id = b.dataset.tid;
