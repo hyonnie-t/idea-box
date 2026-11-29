@@ -479,3 +479,45 @@ html:has(dialog[open]) { overflow: hidden; }
 /* 폰: 거르기 칩 5개를 두 줄로(옆으로 밀어야만 보이던 «끝남·전체»), 접힌 묶음의 🔥 수 */
 @media (max-width: 599px) { .bar { flex-wrap: wrap; overflow-x: visible; } }
 .ghot { color: var(--hot-t); font-weight: 700; }
+
+/* 문장 고르기(2026-11-29): 카드 하나씩, 둘 중 고르기는 위아래 두 칸, 점수는 4칸 + 옆으로 밀기 */
+.st-prog { font-size: .85rem; font-weight: 400; color: var(--soft); margin-left: var(--space-2); }
+.style-sheet .pick-help { margin-bottom: var(--space-3); }
+.st-card { display: grid; gap: var(--space-2); }
+.st-card.st-in { animation: rise .28s var(--bounce); }
+.st-card.st-out-up { transition: transform .22s ease, opacity .22s ease; transform: translateY(-24px); opacity: 0; }
+.st-card.st-out-l { transition: transform .22s ease, opacity .22s ease; transform: translateX(-48px) rotate(-3deg); opacity: 0; }
+.st-card.st-out-r { transition: transform .22s ease, opacity .22s ease; transform: translateX(48px) rotate(3deg); opacity: 0; }
+.st-q { font-size: .8rem; font-weight: 700; color: var(--sky-t); background: var(--sky-soft); border-radius: 999px; padding: var(--space-1) var(--space-2); justify-self: start; line-height: 1.4; }
+.st-c { color: var(--soft); font-size: .95rem; border-left: 3px solid var(--line); padding-left: var(--space-2); }
+.sheet .st-ask { font-weight: 700; margin-top: var(--space-1); }
+.st-ab { display: grid; gap: var(--space-2); }
+.st-opt { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; min-height: 48px; padding: var(--space-3); text-align: left; font: inherit; line-height: 1.7; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: var(--radius); cursor: pointer; transition: border-color .15s, background .15s, transform .15s var(--bounce); }
+.st-opt:hover { border-color: var(--sky); }
+.st-opt:active { transform: scale(.98); }
+.st-k { flex: none; width: 24px; height: 24px; border-radius: 999px; display: grid; place-items: center; font-size: .8rem; font-weight: 700; color: var(--sky-t); background: var(--sky-soft); line-height: 1; margin-top: var(--space-1); }
+.st-t { white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+.st-opt.st-chosen, .st-sc.st-chosen { border-color: var(--accent); background: var(--accent-soft); }
+.st-more { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.st-one { margin: 0; padding: var(--space-3); line-height: 1.7; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; background: var(--paper); border: 2px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); touch-action: pan-y; user-select: none; cursor: grab; transition: transform .2s var(--bounce), border-color .15s; }
+.st-one[data-lean="l"] { border-color: var(--hot); }
+.st-one[data-lean="r"] { border-color: var(--mint); }
+.st-score { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2); }
+.st-sc { min-height: 48px; display: grid; gap: var(--space-1); place-items: center; padding: var(--space-2) var(--space-1); font: inherit; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 8px; cursor: pointer; line-height: 1.2; transition: border-color .15s, transform .15s var(--bounce); }
+.st-sc b { font-size: 1.1rem; }
+.st-sc span { font-size: .75rem; color: var(--soft); text-align: center; }
+.st-sc:hover { border-color: var(--sky); }
+.st-sc:active { transform: scale(.96); }
+.st-hint { font-size: .8rem; color: var(--soft); }
+.st-empty { text-align: center; padding: var(--space-4) 0; }
+.st-done { font-size: 1.1rem; font-weight: 700; }
+.st-sub { color: var(--soft); font-size: .9rem; }
+.st-note { margin-top: var(--space-3); }
+.st-note summary { cursor: pointer; color: var(--soft); font-size: .9rem; min-height: 32px; display: flex; align-items: center; }
+.sheet .st-note textarea { min-height: 64px; margin-top: var(--space-2); width: 100%; font: inherit; }
+.st-note[hidden] { display: none; }
+.turn-item.st .turn-s { color: var(--sky-t); }
+@media (prefers-reduced-motion: reduce) {
+  .st-card.st-in { animation: none; }
+  .st-one, .st-opt, .st-sc { transition: none; }
+}

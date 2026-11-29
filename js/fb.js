@@ -112,5 +112,8 @@ export function firebaseStore() {
     async runLog() { const s = await load(); const v = await s.dbM.get(s.dbM.ref(s.db, `${ROOT}/ideaRunLog`)); return v.val() || {}; },
     // 현황 { pc: { PC이름: { at, s: [{n, st, u}] } }, sched: { at, pcs, n, bad, top } } (tools/boards.js, 실행기가 5분마다). 같은 창에서 한 번 읽는다.
     async boards() { const s = await load(); const v = await s.dbM.get(s.dbM.ref(s.db, `${ROOT}/ideaBoards`)); return v.val() || {}; },
+    // 문장 고르기(2026-11-29) stylePicks/{id} = { k ab|sc, h 가설, q 상황, c 앞 문장, a, b, hy, src, at, p 답, pat, n 한 마디 } (tools/style.js가 올림). 쪽지와 따로 실시간.
+    async watchStyle(cb, onErr) { const s = await load(); return s.dbM.onValue(s.dbM.ref(s.db, `${ROOT}/stylePicks`), (snap) => cb(snap.val() || {}), onErr); },
+    async patchStyle(id, part) { const s = await load(); await s.dbM.update(s.dbM.ref(s.db, `${ROOT}/stylePicks/${id}`), part); },
   };
 }
