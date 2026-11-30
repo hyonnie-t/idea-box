@@ -124,7 +124,7 @@ const YIELD = 90e3; // 쉬는 PC가 쓰는 PC에 양보하는 시간(쓰는 PC�
 
 // 실행기 파일이 바뀌면(OneDrive로 새 판이 옴) 일이 없을 때 스스로 새 판으로 다시 켠다 — 한번 켜지면 며칠씩 도는 프로그램이라
 // 함께 보는 파일: boards.js(require 캐시라 바뀌어도 다시 켜야 새 판, 2026-11-20 검토자 지적)
-const WATCHED = [__filename, path.join(__dirname, 'boards.js')];
+const WATCHED = [__filename, path.join(__dirname, 'boards.js'), path.join(__dirname, 'rtdb.js'), path.join(__dirname, 'asks.js')];
 const mtimeOf = () => Math.max(...WATCHED.map((f) => { try { return fs.statSync(f).mtimeMs; } catch (e) { return 0; } }));
 const SELF_M = mtimeOf();
 function restartIfChanged() {
@@ -137,6 +137,11 @@ function restartIfChanged() {
   process.exit(0);
 }
 
+// 데이터베이스 읽기·쓰기(2026-11-30 «연결 하나로 듣기», 효니 결정 — 결정-기록.md):
+// firebase CLI 로그인으로 받은 토큰으로 REST를 직접 부른다(tools/rtdb.js, 한 번에 1초쯤). 쪽지(ideas)는 연결 하나를 열어 두고 바뀔 때만 받는다.
+// 전에는 1분마다 `npx firebase-tools`를 여러 번 새로 띄웠다(램 8GB 노트북에서 한 번 약 21초). REST를 못 쓰는 PC(로그인·firebase-tools 없음)만 예전 CLI로.
+const rt = require('./rtdb.js');
+const REST = !process.argv.includes('--cli') && rt.available();
 function fbcli(args) {
   const r = spawnSync(NPX, ['--yes', 'firebase-tools', ...args, '--project', PROJECT], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', windowsHide: true, timeout: 90000, env: { ...process.env, MSYS_NO_PATHCONV: '1' }, // 멈춘 firebase 명령이 실행기 전체를 세우지 않게
@@ -145,13 +150,23 @@ function fbcli(args) {
   return r.stdout;
 }
 const q = (s) => (process.platform === 'win32' ? `"${s}"` : s);
-const readAll = () => JSON.parse(fbcli(['database:get', BASE]).trim() || 'null') || {};
-const readOne = (id) => JSON.parse(fbcli(['database:get', q(`${BASE}/${id}`)]).trim() || 'null');
-function patch(id, part) {
+async function dbGet(p) {
+  if (REST) return rt.get(p);
+  return JSON.parse(fbcli(['database:get', q(p)]).trim() || 'null');
+}
+async function dbUpdate(p, obj) {
+  if (REST) return rt.update(p, obj);
+  const tmp = path.join(os.tmpdir(), `ideabox-run-${crypto.randomBytes(4).toString('hex')}.json`); // PC 이름(한글)·경로는 명령줄이 아니라 파일 안 열쇠로
+  fs.writeFileSync(tmp, JSON.stringify(obj));
+  try { fbcli(['database:update', q(p), q(tmp), '--force']); } finally { fs.rmSync(tmp, { force: true }); }
+}
+// 쪽지 전체: 듣는 연결이 붙어 있으면 손 안 사본, 아니면 한 번 읽기
+let feed = null;
+const readAll = async () => (feed && feed.ready() ? feed.tree() : await dbGet(BASE)) || {};
+const readOne = (id) => dbGet(`${BASE}/${id}`); // 가져가기 직전·직후 확인은 늘 서버에서 새로
+async function patch(id, part) {
   if (!/^[\w-]+$/.test(id)) throw new Error('쪽지 id가 이상해요: ' + id);
-  const tmp = path.join(os.tmpdir(), `ideabox-run-${id}.json`);
-  fs.writeFileSync(tmp, JSON.stringify(part));
-  try { fbcli(['database:update', q(`${BASE}/${id}`), q(tmp), '--force']); } finally { fs.rmSync(tmp, { force: true }); }
+  await dbUpdate(`${BASE}/${id}`, part);
 }
 // 켜짐 신호. PC 이름(한글일 수 있음)을 명령줄에 넣지 않으려고 윗칸에 { PC: … }로 쓴다.
 // 일하는 중에도 찍히게 tick과 따로 돈다(안 그러면 바쁜 PC가 앱에 «꺼져 있어요»로 뜬다).
@@ -190,15 +205,13 @@ function startBeatWorker() {
   beatW.on('error', (e) => { log('켜짐 신호 스레드 오류, 본 줄로 돌아감: ' + String(e.message || e).slice(0, 160)); beatW = null; });
   beatW.on('exit', () => { beatW = null; });
 }
-function beat() {
+// REST면 신호는 본 줄에서 바로 보낸다(1초쯤, 본 줄을 막는 spawnSync가 없어져 스레드가 필요 없음). 앱은 150초(js/app.js LIVE) 안의 신호를 «켜짐»으로 본다 → 1분마다면 두 번 놓쳐도 켜짐.
+async function beat() {
   if (Date.now() - canRun.at > 10 * 60e3) { const was = canRun.ok; checkClaude(); if (was !== canRun.ok) log(canRun.ok ? 'claude 열 수 있음' : `claude 못 엶: ${canRun.why}`); }
   if (beatW) { beatW.postMessage(beatState()); return; }
-  const tmp = path.join(os.tmpdir(), 'ideabox-run-beat.json');
-  try {
-    fs.writeFileSync(tmp, JSON.stringify({ [PC]: { at: Date.now(), ...beatState() } }));
-    fbcli(['database:update', `/users/${UID}/ideaRunners`, q(tmp), '--force']);
-  } catch (e) { log('켜짐 신호 실패: ' + e.message.slice(0, 160)); } finally { fs.rmSync(tmp, { force: true }); }
+  try { await dbUpdate(`/users/${UID}/ideaRunners`, { [PC]: { at: Date.now(), ...beatState() } }); } catch (e) { log('켜짐 신호 실패: ' + e.message.slice(0, 160)); }
 }
+const beatNow = () => { if (beatW) beatW.postMessage(beatState()); else if (REST && !DRY) beat().catch(() => {}); }; // busy가 바뀌면 바로 반영
 // 시킨 일 기록(2026-11-20, 출처: 효니 말 «쪽지함 시키기 로그를 내가 보기 편한 방식으로 알려주면 안 돼»):
 // users/{uid}/ideaRunLog/{키} = { id 쪽지, t 첫 줄, pc, at 시작, re 이어서, end 끝난 때, how 끝 모양 }. 앱 «📋 시킨 일 기록» 창이 읽는다.
 // 키: 세션 하나 = 표 n(시작에 쓰고 끝에 end·how를 더함). 내려놓기·돌려보내기는 쪽지·때로 만든 키라 여러 PC가 같이 써도 한 줄.
@@ -206,25 +219,22 @@ function beat() {
 //      · drop 멈춘 일 내려놓음 · late 고른 PC가 안 가져감 · nopc PC 안 고른 시키기. 30일 지난 줄은 1시간마다 지운다.
 const LOG_BASE = `/users/${UID}/ideaRunLog`;
 const LOG_KEEP = 30 * 86400e3;
-function runLog(key, part) {
+async function runLog(key, part) {
   if (DRY || !/^[\w-]+$/.test(key)) return;
-  const tmp = path.join(os.tmpdir(), `ideabox-runlog-${key}.json`);
-  try { fs.writeFileSync(tmp, JSON.stringify(part)); fbcli(['database:update', q(`${LOG_BASE}/${key}`), q(tmp), '--force']); }
-  catch (e) { log(`기록 쓰기 실패(${key}): ${String(e.message || e).slice(0, 120)}`); } finally { fs.rmSync(tmp, { force: true }); }
+  try { await dbUpdate(`${LOG_BASE}/${key}`, part); }
+  catch (e) { log(`기록 쓰기 실패(${key}): ${String(e.message || e).slice(0, 120)}`); }
 }
 let pruneAt = 0;
-function pruneLog() {
+async function pruneLog() {
   if (DRY || Date.now() - pruneAt < 3600e3) return;
   pruneAt = Date.now();
-  const tmp = path.join(os.tmpdir(), 'ideabox-runlog-prune.json');
   try {
-    const all = JSON.parse(fbcli(['database:get', LOG_BASE]).trim() || 'null') || {};
+    const all = (await dbGet(LOG_BASE)) || {};
     const old = Object.entries(all).filter(([, v]) => !v || Date.now() - (v.end || v.at || 0) > LOG_KEEP).map(([k]) => [k, null]);
     if (!old.length) return;
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(old)));
-    fbcli(['database:update', LOG_BASE, q(tmp), '--force']);
+    await dbUpdate(LOG_BASE, Object.fromEntries(old));
     log(`지난 기록 ${old.length}줄 지움`);
-  } catch (e) { log('지난 기록 지우기 실패: ' + String(e.message || e).slice(0, 120)); } finally { fs.rmSync(tmp, { force: true }); }
+  } catch (e) { log('지난 기록 지우기 실패: ' + String(e.message || e).slice(0, 120)); }
 }
 const logT = (x) => firstLine(x && x.t).slice(0, 60) || '(사진 쪽지)';
 const isWait = (x) => !!x.run && x.run.n === 'wait'; // 앱이 «이 PC에서 해 줘»라고 적어 둔 것(아직 아무도 안 가져감)
@@ -349,19 +359,26 @@ function prompt(id, resumed, x = {}) {
 const ASK_EVERY = 10 * 60e3;
 let asksBusy = false;
 let lastBlocked = '';
-function asksTick() {
+async function asksTick() {
   if (asksBusy) return;
   asksBusy = true;
   try {
     const asks = require('./asks.js');
-    const s = asks.sync({ dry: DRY });
+    // asks.sync와 같은 순서(모으기 → 맞출 것 → 쓰기)를 REST로. 쪽지는 듣는 사본을 그대로 쓴다
+    const items = asks.collect();
+    const { updates, sum } = asks.plan(await readAll(), items, DRY);
+    if (!DRY && Object.keys(updates).length) {
+      for (const k of Object.keys(updates)) if (!/^[\w-]+(\/[\w-]+)*$/.test(k)) throw new Error('이상한 경로: ' + k);
+      await dbUpdate(BASE, updates);
+    }
+    const s = { ...sum, items, updates };
     // 바뀐 게 있을 때만 남긴다(거른 항목만 있으면 같은 줄이 10분마다 쌓이지 않게)
     const line = asks.summary(s);
     const blockedLine = line.replace(/^.*?(?= · 안 올림|$)/, '');
     if (s.add || s.close || s.reopen || s.write || s.missing || blockedLine !== lastBlocked || ONCE || DRY) log((DRY ? '(dry) ' : '') + line);
     lastBlocked = blockedLine;
   } catch (e) { log('물을 것 맞추기 실패: ' + String(e.message || e).slice(0, 160)); } finally { asksBusy = false; }
-  pruneLog(); // 1시간에 한 번만 실제로 돈다
+  await pruneLog(); // 1시간에 한 번만 실제로 돈다
 }
 
 // 멈춤 감시(2026-11-20, 출처: 효니 말 «둘 다 넣자» — 트윗 0ooooo0의 «30분 넘게 진행 없으면 감지»). 5분마다 본다. 알림까지만 하고 다시 돌리지 않는다.
@@ -411,14 +428,14 @@ function schedTitle(task) {
   } catch (e) {}
   return task;
 }
-function warnOnce(key, head, body) {
+async function warnOnce(key, head, body) {
   const id = 'w' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 12);
   if (warned.has(id)) return false;
   if (DRY) { log(`(dry) 알림 낼 것 ${id}: ${head}`); warned.add(id); return false; }
   try {
-    if (readOne(id)) { rememberWarned(id); return false; } // 다른 PC·이전 실행기가 이미 알림
+    if (await readOne(id)) { rememberWarned(id); return false; } // 다른 PC·이전 실행기가 이미 알림
     const now = Date.now();
-    patch(id, { t: `⚠️ ${head}`, at: now, tag: '도구', hot: true, st: 'seen', re: `${body}\n\n(멈춤 감시가 남긴 알림이에요. 다시 돌리지는 않았어요. 확인했으면 «끝남으로» 눌러 주세요.)`, rat: now, rep: now, warn: { k: key.slice(0, 120), pc: PC } });
+    await patch(id, { t: `⚠️ ${head}`, at: now, tag: '도구', hot: true, st: 'seen', re: `${body}\n\n(멈춤 감시가 남긴 알림이에요. 다시 돌리지는 않았어요. 확인했으면 «끝남으로» 눌러 주세요.)`, rat: now, rep: now, warn: { k: key.slice(0, 120), pc: PC } });
     rememberWarned(id);
     log(`멈춤 알림 ${id}: ${head}`);
     return true;
@@ -464,31 +481,26 @@ function schedChecks(now) {
 }
 // 현황 올리기(2026-11-20, 출처: 효니 말 «응, 모아줘»): 이 PC 열린 세션·예약 작업 상태를 앱 «📋 시킨 일» 창으로(tools/boards.js). 5분마다, 바뀐 것만 쓴다.
 const BOARD_EVERY = 5 * 60e3;
-function boardsTick() {
+async function boardsTick() {
   try {
-    const tmp = path.join(os.tmpdir(), 'ideabox-run-boards.json');
-    const fb = {
-      get: (p) => JSON.parse(fbcli(['database:get', q(p)]).trim() || 'null'),
-      // PC 이름(한글일 수 있음)은 명령줄이 아니라 파일 안 열쇠로
-      update: (p, obj) => { fs.writeFileSync(tmp, JSON.stringify(obj)); try { fbcli(['database:update', q(p), q(tmp), '--force']); } finally { fs.rmSync(tmp, { force: true }); } },
-    };
-    const r = require('./boards.js').sync({ root: ROOT, pc: PC, uid: UID, fb, dry: DRY });
+    const fb = { get: dbGet, update: dbUpdate };
+    const r = await require('./boards.js').sync({ root: ROOT, pc: PC, uid: UID, fb, dry: DRY });
     if (DRY) log('(dry) 현황 올릴 것: ' + JSON.stringify(r).slice(0, 400));
     else if (r.sched === 'wrote') log('현황: 예약 작업 상태 올림');
   } catch (e) { log('현황 올리기 실패: ' + String(e.message || e).slice(0, 160)); }
 }
 let watchBusy = false;
-function watchTick(all) {
+async function watchTick(all) {
   if (watchBusy) return;
   watchBusy = true;
   try {
     const now = Date.now();
-    if (!all) { try { all = readAll(); } catch (e) { log('멈춤 감시 읽기 실패: ' + e.message.slice(0, 120)); return; } }
+    if (!all) { try { all = await readAll(); } catch (e) { log('멈춤 감시 읽기 실패: ' + e.message.slice(0, 120)); return; } }
     let beats = {};
-    try { beats = JSON.parse(fbcli(['database:get', `/users/${UID}/ideaRunners`]).trim() || 'null') || {}; } catch (e) {}
+    try { beats = (await dbGet(`/users/${UID}/ideaRunners`)) || {}; } catch (e) {}
     const list = stallChecks(all, beats, now);
     try { list.push(...schedChecks(now)); } catch (e) { log('예약 작업 멈춤 감시 실패: ' + String(e.message || e).slice(0, 160)); }
-    for (const w of list) warnOnce(w.key, w.head, w.body);
+    for (const w of list) await warnOnce(w.key, w.head, w.body);
   } finally { watchBusy = false; }
 }
 
@@ -509,7 +521,7 @@ async function tick() {
 }
 async function step() {
   let all;
-  try { all = readAll(); } catch (e) { log('읽기 실패: ' + e.message.slice(0, 160)); return; }
+  try { all = await readAll(); } catch (e) { log('읽기 실패: ' + e.message.slice(0, 160)); return; }
   const now = Date.now();
   // 이 PC가 맡았는데 지금 안 돌고 있는 일(실행기·PC가 꺼졌다 켜짐) → 멈췄다고 알리고 내려놓기
   for (const [id, x] of Object.entries(all)) {
@@ -517,8 +529,8 @@ async function step() {
       // 효니가 고른 PC가 4시간 넘게 안 가져감(꺼져 있음) → 알리고 내려놓기. 그 전엔 그대로 둔다(하는 중인 run이 아님)
       if (now - (x.run.at || 0) > STALE && x.st !== 'done' && !DRY) {
         log(`${id} 고른 PC(${x.run.pc})가 안 가져감 — 내려놓음`);
-        try { patch(id, { run: null, go: null, st: 'seen', re: `${x.run.pc} PC가 시작하지 못했어요(꺼져 있거나 클로드를 못 엶). 다시 체크해서 켜진 PC를 골라 주세요.`, rat: now, rep: now }); } catch (e) {}
-        runLog(`l${id}${x.run.at || 0}`, { id, t: logT(x), pc: x.run.pc, at: x.run.at || now, end: now, how: 'late' });
+        try { await patch(id, { run: null, go: null, st: 'seen', re: `${x.run.pc} PC가 시작하지 못했어요(꺼져 있거나 클로드를 못 엶). 다시 체크해서 켜진 PC를 골라 주세요.`, rat: now, rep: now }); } catch (e) {}
+        await runLog(`l${id}${x.run.at || 0}`, { id, t: logT(x), pc: x.run.pc, at: x.run.at || now, end: now, how: 'late' });
       }
       continue;
     }
@@ -529,9 +541,9 @@ async function step() {
     const stale = x.run && (x.run.pc === PC ? mineDead : now - (x.run.at || 0) > STALE);
     if (stale && x.st !== 'done' && !DRY) {
       log(`${id} 멈춘 일 내려놓음(맡은 PC ${x.run.pc})`);
-      try { patch(id, { run: null, go: null, st: 'seen', re: `중간에 멈췄어요(${x.run.pc} PC가 꺼졌거나 끊김). 다시 체크하면 다시 할게요.`, rat: now, rep: now }); } catch (e) {}
+      try { await patch(id, { run: null, go: null, st: 'seen', re: `중간에 멈췄어요(${x.run.pc} PC가 꺼졌거나 끊김). 다시 체크하면 다시 할게요.`, rat: now, rep: now }); } catch (e) {}
       // 그 세션의 시작 줄(키 = 표 n)이 있으면 그 줄을 닫고, 없으면(옛 판이 연 일) 따로 한 줄
-      runLog(/^[0-9a-f]{8}$/.test(x.run.n || '') ? x.run.n : `d${id}${x.run.at || 0}`, { id, t: logT(x), pc: x.run.pc, at: x.run.at || now, end: now, how: 'drop' });
+      await runLog(/^[0-9a-f]{8}$/.test(x.run.n || '') ? x.run.n : `d${id}${x.run.at || 0}`, { id, t: logT(x), pc: x.run.pc, at: x.run.at || now, end: now, how: 'drop' });
     }
   }
   for (const [id, x] of Object.entries(all)) {
@@ -539,8 +551,8 @@ async function step() {
     if (DRY) { log(`(dry) ${id} PC를 안 고른 시키기 — 돌려보낼 것`); continue; }
     log(`${id} PC를 안 고른 시키기 — 돌려보냄`);
     // st는 그대로(새 쪽지면 받아 두기가 계속 읽게). 같은 순간 옛 실행기가 run을 썼다면 그쪽이 go 없음을 보고 스스로 내려놓는다
-    try { patch(id, { go: null, again: null, re: NO_PICK_RE, rat: now, rep: now }); } catch (e) {}
-    runLog(`p${id}${x.go || 0}`, { id, t: logT(x), at: x.go || now, end: now, how: 'nopc' });
+    try { await patch(id, { go: null, again: null, re: NO_PICK_RE, rat: now, rep: now }); } catch (e) {}
+    await runLog(`p${id}${x.go || 0}`, { id, t: logT(x), at: x.go || now, end: now, how: 'nopc' });
   }
   const todo = Object.entries(all).filter(([, x]) => mine(x)).sort((a, b) => a[1].go - b[1].go);
   if (!todo.length) return;
@@ -568,23 +580,27 @@ async function startOne(id, x) {
     // 그 사이 효니가 쓰고 있는 PC가 가져가면 아래 «그새 바뀜»으로 물러난다. 쓰는 PC가 없으면 쉬는 PC가 한다.
     const idle = isWait(x) ? 0 : idleMs(); // 효니가 이 PC를 골랐으면 양보하지 않는다
     if (idle > IDLE) { log(`${id} 이 PC는 쉬는 중(${Math.round(idle / 60e3)}분) — 쓰는 PC에 90초 양보`); await sleep(YIELD); }
-    const pre = readOne(id); // 쓰기 직전에 한 번 더: 그새 다른 PC가 가져갔으면 손대지 않음
+    const pre = await readOne(id); // 쓰기 직전에 한 번 더: 그새 다른 PC가 가져갔으면 손대지 않음
     if (!mine(pre)) { log(`${id} 그새 바뀜 — 건너뜀`); return; }
     // st new → seen: 받아 두기(ideabox-collect)가 «새 쪽지»로 보고 reply로 덮지 않게
     running.set(n, id); // patch 전에 넣어야 이 사이 «멈췄어요» 판정이 내 표를 남의 것으로 보지 않는다
-    patch(id, { run: { pc: PC, at: Date.now(), n, sid, rp: process.pid }, rep: null, ...(pre.st === 'new' ? { st: 'seen' } : {}) });
+    await patch(id, { run: { pc: PC, at: Date.now(), n, sid, rp: process.pid }, rep: null, ...(pre.st === 'new' ? { st: 'seen' } : {}) });
     await sleep(10000 + Math.random() * 5000);
-    const back = readOne(id);
+    const back = await readOne(id);
     if (!back || back.run?.n !== n) { log(`${id} 다른 PC가 가져감`); return; }
-    if (!back.go) { log(`${id} 그새 효니가 체크를 풂`); patch(id, { run: null }); return; }
+    if (!back.go) { log(`${id} 그새 효니가 체크를 풂`); await patch(id, { run: null }); return; }
     took = true;
-    if (beatW) beatW.postMessage(beatState()); // busy 바로 반영
+    x = back; // 듣는 사본의 쪽지는 계속 바뀌므로, 지시문·배포 판정은 방금 서버에서 읽은 것으로
+    beatNow(); // busy 바로 반영
   } catch (e) { log(`${id} 가져가기 실패: ${e.message.slice(0, 160)}`); return; } finally { if (!took) running.delete(n); } // 표를 빼야 쓰다 만 내 run을 다음 tick이 내려놓는다
   // 물을 것이면 효니 답을 출처 파일에 먼저 적어 둔다(10분 맞추기를 기다리지 않게)
-  if (x.src && x.a) { try { log(`${id} 답 적기: ${require('./asks.js').writeOne(id, x)}`); } catch (e) { log(`${id} 답 적기 실패: ${String(e.message || e).slice(0, 160)}`); } }
+  if (x.src && x.a) {
+    let push = null;
+    try { log(`${id} 답 적기: ${require('./asks.js').writeOne(id, x, (up) => { push = dbUpdate(BASE, up); })}`); await push; } catch (e) { log(`${id} 답 적기 실패: ${String(e.message || e).slice(0, 160)}`); }
+  }
   log(`${id} 시작 «${firstLine(x.t).slice(0, 40)}» 세션 ${sid}${resume ? ' (이어서)' : ''}`);
   const logHead = { id, t: logT(x), pc: PC, at: Date.now(), ...(resume ? { re: true } : {}) };
-  runLog(n, logHead);
+  await runLog(n, logHead);
   const okDeploy = !!deployOk(x);
   if (okDeploy) log(`${id} 효니 답에 배포 허락 — push·PR·병합 허락으로 연다`);
   const args = ['-p', prompt(id, resume, x), '--permission-mode', 'auto', '--output-format', 'json', ...permArgs(okDeploy),
@@ -598,23 +614,23 @@ async function startOne(id, x) {
   child.on('error', (e) => { err += String(e); });
   // 2시간이 넘으면 멈춘 것으로 보고 끈다(실행기가 영원히 붙잡히지 않게)
   const killer = setTimeout(() => { err += ' 2시간 넘어 끔'; try { child.kill(); } catch (e) {} }, LIMIT);
-  child.on('close', (code) => {
+  child.on('close', async (code) => {
     clearTimeout(killer);
     let result = '';
     try { result = JSON.parse(out).result || ''; } catch (e) { result = out.trim().slice(-400); }
     log(`${id} 끝(코드 ${code})${err ? ' 오류: ' + err.trim().slice(-200) : ''}`);
     let how = code === 0 ? 'reply' : 'stop';
     try {
-      const after = readOne(id);
+      const after = await readOne(id);
       if (!after) how = 'gone';
       else if (after.st === 'done') how = 'done';
       else if (after.run?.n === n) how = /ENOENT/.test(err) ? 'nostart' : saidSince(after, logHead.at) ? 'reply' : code === 0 && result ? 'noreply' : 'stop';
       else if (after.ask) how = 'ask';
-      if (after && after.st === 'done') patch(id, { run: null, go: null, sid, spc: PC }); // 효니가 그새 «끝남»으로 닫음 → 상태는 그대로
+      if (after && after.st === 'done') await patch(id, { run: null, go: null, sid, spc: PC }); // 효니가 그새 «끝남»으로 닫음 → 상태는 그대로
       else if (after && after.run?.n === n && saidSince(after, logHead.at)) {
         // 세션이 답장은 남겼는데 inbox.js가 끝나기 전에 끊겨 run만 남음(2026-11-27, 쪽지 imwx6ye9kn0m1: 답장 명령이 2분 제한에 끊겨 실행기가 마지막 말을 600자로 잘라 한 번 더 붙였다,
         // 효니 «답을 왜 끝까지 안 하니») → 답장을 다시 붙이지 않고 내려놓기만
-        patch(id, { run: null, go: null, st: 'seen', rep: Date.now(), sid, spc: PC });
+        await patch(id, { run: null, go: null, st: 'seen', rep: Date.now(), sid, spc: PC });
       } else if (after && after.run?.n === n) {
         // 세션이 inbox.js로 답장을 남기지 않음 → 마지막 말을 답장으로 남기고 내려놓기
         // 세션을 열지도 못한 경우(claude 없음)는 그대로 말한다 — «PC가 꺼졌다»로 잘못 알리지 않게. 세션이 없으니 sid·spc도 남기지 않는다(다음에 없는 세션을 --resume하지 않게)
@@ -623,13 +639,13 @@ async function startOne(id, x) {
         const re = code === 0 && result ? `(답장을 못 남겨서 대신 적어요) ${result.length > 4000 ? result.slice(0, 4000) + ' …(길어서 뒤를 줄였어요)' : result}`
           : noStart ? `${PC} PC에서 클로드를 열지 못해 시작하지 못했어요. 다시 체크해서 다른 PC를 골라 주세요.`
             : `하다가 멈췄어요(코드 ${code}). 다시 체크하면 이어서 할게요.`;
-        patch(id, { run: null, go: null, st: 'seen', re, rat: Date.now(), rep: Date.now(), ...(noStart ? {} : { sid, spc: PC }) });
-      } else if (after) patch(id, { sid, spc: PC });
+        await patch(id, { run: null, go: null, st: 'seen', re, rat: Date.now(), rep: Date.now(), ...(noStart ? {} : { sid, spc: PC }) });
+      } else if (after) await patch(id, { sid, spc: PC });
     } catch (e) { log(`${id} 마무리 쓰기 실패: ${e.message.slice(0, 160)}`); }
-    runLog(n, { ...logHead, end: Date.now(), how, code: code ?? null }); // 시작 줄 쓰기가 실패했어도 끝 줄만으로 한 줄이 되게
-    // 마무리를 쓴 뒤에 표를 뺀다(firebase 쓰기는 동기라 그 사이 tick이 끼지 않지만, 순서로도 «내 일»이 남의 멈춘 일로 보이지 않게)
+    await runLog(n, { ...logHead, end: Date.now(), how, code: code ?? null }); // 시작 줄 쓰기가 실패했어도 끝 줄만으로 한 줄이 되게
+    // 마무리를 다 쓴 뒤에 표를 뺀다 — 쓰는 사이 tick이 끼어도 «내 일»이 남의 멈춘 일로 보이지 않게(REST 쓰기는 기다리는 동안 다른 일이 돈다)
     running.delete(n);
-    if (beatW) beatW.postMessage(beatState());
+    beatNow();
     if (ONCE) { if (!running.size) process.exit(0); return; }
     setTimeout(tick, 2000); // 줄 선 다음 일
   });
@@ -707,24 +723,34 @@ if (process.argv.includes('--watch-test')) {
   console.log(ok ? '판정 시험 통과' : `판정 시험 실패: 받은 ${JSON.stringify(got)}`);
   process.exit(ok ? 0 : 1);
 }
-if (process.argv.includes('--watch-only')) { watchTick(); process.exit(0); }
-if (process.argv.includes('--boards-only')) { boardsTick(); process.exit(0); } // 현황만 한 번 진짜로 올림(잠금·시키기 없음)
+const ONLY = process.argv.includes('--watch-only') ? watchTick : process.argv.includes('--boards-only') ? boardsTick : null; // 멈춤 감시만·현황만 한 번 진짜로(잠금·시키기 없음)
+if (ONLY) ONLY().finally(() => process.exit(0));
 
-(async () => {
+if (!ONLY) (async () => {
   if (!DRY && !takeLock()) { if (ONCE) console.log('이 PC에서 실행기가 이미 돌고 있어요'); return; } // 이미 도는 중
   if (!DRY) { await sleep(400 + Math.random() * 600); if (lockPid() !== process.pid) return; } // 같은 순간에 켜진 다른 실행기가 잠금을 가져갔으면 물러남
   if (!DRY && !ONCE) killOldRunners();
   checkClaude();
-  log(`실행기 켜짐 (${ROOT})${canRun.ok ? '' : ` — ${canRun.why}, 쪽지를 가져가지 않아요`}`);
-  if (!DRY && !ONCE) startBeatWorker(); // 신호 스레드가 바로 첫 신호를 보냄
-  else if (!DRY) beat();
-  asksTick();
-  boardsTick();
+  log(`실행기 켜짐 (${ROOT})${canRun.ok ? '' : ` — ${canRun.why}, 쪽지를 가져가지 않아요`} · ${REST ? '연결 하나로 듣기(REST)' : 'firebase CLI(REST 못 씀: 로그인·firebase-tools 확인)'}`);
+  const loop = !DRY && !ONCE;
+  if (loop && !REST) startBeatWorker(); // CLI일 때만 신호 스레드(spawnSync가 본 줄을 막으므로). 바로 첫 신호를 보냄
+  else if (!DRY) await beat();
+  if (loop && REST) {
+    // 쪽지가 바뀌면(효니가 체크·답함) 1.5초 뒤 바로 본다. 첫 자료가 오기 전엔 tick이 한 번 읽어서 본다.
+    let soon = null;
+    feed = rt.listen(BASE, {
+      onData: () => { clearTimeout(soon); soon = setTimeout(() => tick().catch((e) => log('tick 오류: ' + String(e.message || e).slice(0, 120))), 1500); },
+      onState: (s, why) => log(`쪽지 듣기: ${s}${why ? ` (${why})` : ''}`),
+    });
+  }
+  await asksTick();
+  await boardsTick();
   await tick();
-  if (ONCE || DRY) { watchTick(); if (!running.size) process.exit(0); return; }
-  setInterval(tick, EVERY);
-  setInterval(beat, EVERY);
-  setInterval(asksTick, ASK_EVERY);
-  setInterval(boardsTick, BOARD_EVERY);
-  setTimeout(() => { watchTick(); setInterval(watchTick, WATCH_EVERY); }, 2 * 60e3); // 켜지자마자 말고 2분 뒤부터(켜짐 신호가 먼저 돌게)
+  if (ONCE || DRY) { await watchTick(); if (!running.size) process.exit(0); return; }
+  const safe = (f) => () => Promise.resolve().then(f).catch((e) => log('주기 일 오류: ' + String(e.message || e).slice(0, 160)));
+  setInterval(safe(tick), EVERY); // 듣는 중이면 손 안 사본만 본다(네트워크 없음) — 잠금 시각 찍기·새 판 확인·혹시 놓친 변화
+  setInterval(safe(beat), EVERY);
+  setInterval(safe(asksTick), ASK_EVERY);
+  setInterval(safe(boardsTick), BOARD_EVERY);
+  setTimeout(() => { safe(watchTick)(); setInterval(safe(watchTick), WATCH_EVERY); }, 2 * 60e3); // 켜지자마자 말고 2분 뒤부터(켜짐 신호가 먼저 돌게)
 })();
