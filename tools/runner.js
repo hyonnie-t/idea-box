@@ -140,8 +140,11 @@ function restartIfChanged() {
 // 데이터베이스 읽기·쓰기(2026-11-30 «연결 하나로 듣기», 효니 결정 — 결정-기록.md):
 // firebase CLI 로그인으로 받은 토큰으로 REST를 직접 부른다(tools/rtdb.js, 한 번에 1초쯤). 쪽지(ideas)는 연결 하나를 열어 두고 바뀔 때만 받는다.
 // 전에는 1분마다 `npx firebase-tools`를 여러 번 새로 띄웠다(램 8GB 노트북에서 한 번 약 21초). REST를 못 쓰는 PC(로그인·firebase-tools 없음)만 예전 CLI로.
-const rt = require('./rtdb.js');
-const REST = !process.argv.includes('--cli') && rt.available();
+// rtdb.js가 아직 안 내려온 PC(OneDrive가 새 파일을 늦게 줌)에서도 실행기가 죽지 않게 — 그때는 CLI로 돈다
+let rt = null;
+try { rt = require('./rtdb.js'); } catch (e) {}
+const REST = !process.argv.includes('--cli') && !!rt && rt.available();
+const REST_WHY = process.argv.includes('--cli') ? '--cli로 켬' : !rt ? 'rtdb.js 없음' : 'REST 못 씀: 로그인·firebase-tools·Node 18 확인';
 function fbcli(args) {
   const r = spawnSync(NPX, ['--yes', 'firebase-tools', ...args, '--project', PROJECT], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', windowsHide: true, timeout: 90000, env: { ...process.env, MSYS_NO_PATHCONV: '1' }, // 멈춘 firebase 명령이 실행기 전체를 세우지 않게
@@ -521,13 +524,18 @@ async function tick() {
 }
 async function step() {
   let all;
-  try { all = await readAll(); } catch (e) { log('읽기 실패: ' + e.message.slice(0, 160)); return; }
+  // 듣는 사본은 계속 바뀌므로(await 사이에 run이 지워짐) 이번 판단은 떠 둔 복사본으로
+  try { all = structuredClone(await readAll()); } catch (e) { log('읽기 실패: ' + e.message.slice(0, 160)); return; }
+  // 사본이 늦게 왔을 수 있으니(방금 끝낸 내 일의 run:null 등) 내려놓기·돌려보내기 직전엔 서버에서 다시 보고 같은 상태일 때만
+  const still = async (id, x) => {
+    try { const s = await readOne(id); return !!s && s.st !== 'done' && (s.go || 0) === (x.go || 0) && JSON.stringify(s.run || null) === JSON.stringify(x.run || null); } catch (e) { return false; }
+  };
   const now = Date.now();
   // 이 PC가 맡았는데 지금 안 돌고 있는 일(실행기·PC가 꺼졌다 켜짐) → 멈췄다고 알리고 내려놓기
   for (const [id, x] of Object.entries(all)) {
     if (isWait(x)) {
       // 효니가 고른 PC가 4시간 넘게 안 가져감(꺼져 있음) → 알리고 내려놓기. 그 전엔 그대로 둔다(하는 중인 run이 아님)
-      if (now - (x.run.at || 0) > STALE && x.st !== 'done' && !DRY) {
+      if (now - (x.run.at || 0) > STALE && x.st !== 'done' && !DRY && await still(id, x)) {
         log(`${id} 고른 PC(${x.run.pc})가 안 가져감 — 내려놓음`);
         try { await patch(id, { run: null, go: null, st: 'seen', re: `${x.run.pc} PC가 시작하지 못했어요(꺼져 있거나 클로드를 못 엶). 다시 체크해서 켜진 PC를 골라 주세요.`, rat: now, rep: now }); } catch (e) {}
         await runLog(`l${id}${x.run.at || 0}`, { id, t: logT(x), pc: x.run.pc, at: x.run.at || now, end: now, how: 'late' });
@@ -539,7 +547,7 @@ async function step() {
     const tooOld = x.run && now - (x.run.at || 0) > LIMIT + 10 * 60e3;
     const mineDead = x.run && x.run.pc === PC && !running.has(x.run.n) && (tooOld || !(x.run.rp && x.run.rp !== process.pid && alive(x.run.rp)));
     const stale = x.run && (x.run.pc === PC ? mineDead : now - (x.run.at || 0) > STALE);
-    if (stale && x.st !== 'done' && !DRY) {
+    if (stale && x.st !== 'done' && !DRY && await still(id, x)) {
       log(`${id} 멈춘 일 내려놓음(맡은 PC ${x.run.pc})`);
       try { await patch(id, { run: null, go: null, st: 'seen', re: `중간에 멈췄어요(${x.run.pc} PC가 꺼졌거나 끊김). 다시 체크하면 다시 할게요.`, rat: now, rep: now }); } catch (e) {}
       // 그 세션의 시작 줄(키 = 표 n)이 있으면 그 줄을 닫고, 없으면(옛 판이 연 일) 따로 한 줄
@@ -549,6 +557,7 @@ async function step() {
   for (const [id, x] of Object.entries(all)) {
     if (!noPick(x)) continue;
     if (DRY) { log(`(dry) ${id} PC를 안 고른 시키기 — 돌려보낼 것`); continue; }
+    if (!(await still(id, x))) continue;
     log(`${id} PC를 안 고른 시키기 — 돌려보냄`);
     // st는 그대로(새 쪽지면 받아 두기가 계속 읽게). 같은 순간 옛 실행기가 run을 썼다면 그쪽이 go 없음을 보고 스스로 내려놓는다
     try { await patch(id, { go: null, again: null, re: NO_PICK_RE, rat: now, rep: now }); } catch (e) {}
@@ -731,7 +740,7 @@ if (!ONLY) (async () => {
   if (!DRY) { await sleep(400 + Math.random() * 600); if (lockPid() !== process.pid) return; } // 같은 순간에 켜진 다른 실행기가 잠금을 가져갔으면 물러남
   if (!DRY && !ONCE) killOldRunners();
   checkClaude();
-  log(`실행기 켜짐 (${ROOT})${canRun.ok ? '' : ` — ${canRun.why}, 쪽지를 가져가지 않아요`} · ${REST ? '연결 하나로 듣기(REST)' : 'firebase CLI(REST 못 씀: 로그인·firebase-tools 확인)'}`);
+  log(`실행기 켜짐 (${ROOT})${canRun.ok ? '' : ` — ${canRun.why}, 쪽지를 가져가지 않아요`} · ${REST ? '연결 하나로 듣기(REST)' : `firebase CLI(${REST_WHY})`}`);
   const loop = !DRY && !ONCE;
   if (loop && !REST) startBeatWorker(); // CLI일 때만 신호 스레드(spawnSync가 본 줄을 막으므로). 바로 첫 신호를 보냄
   else if (!DRY) await beat();

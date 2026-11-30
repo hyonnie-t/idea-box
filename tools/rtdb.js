@@ -39,7 +39,7 @@ function oauthClient() {
 
 function available() {
   const c = readConf();
-  return !!(c && c.tokens && c.tokens.refresh_token && oauthClient());
+  return typeof fetch === 'function' && !!(c && c.tokens && c.tokens.refresh_token && oauthClient()); // fetch는 Node 18+
 }
 
 let tok = { v: '', exp: 0 };
@@ -112,25 +112,31 @@ function apply(tree, p, data, isPatch) {
 function listen(p, { onData, onState = () => {} } = {}) {
   let tree = {};
   let req0 = null, dog = null, renew = null, closed = false, wait = 5e3, ready = false;
-  const stop = () => { clearTimeout(dog); clearTimeout(renew); if (req0) { try { req0.destroy(); } catch (e) {} req0 = null; } };
+  // 세대 번호: 연결마다 하나. 옛 연결(끊으면서 ECONNRESET을 내는 것 포함)의 핸들러는 아무것도 하지 않는다 —
+  // 안 그러면 끊을 때마다 again()이 두 번 불려 연결이 하나씩 새던 것(2026-11-30 검토자가 가짜 서버로 재현)
+  let gen = 0, pending = null;
+  const stop = () => { gen++; clearTimeout(dog); clearTimeout(renew); if (req0) { const r = req0; req0 = null; try { r.destroy(); } catch (e) {} } };
   const again = (why) => {
-    if (closed) return;
+    if (closed || pending) return; // 다시 붙기는 한 번만 예약
     stop();
     ready = false;
     onState('끊김', why);
-    setTimeout(open, wait);
+    pending = setTimeout(() => { pending = null; open(); }, wait);
     wait = Math.min(wait * 2, 60e3);
   };
-  const pet = () => { clearTimeout(dog); dog = setTimeout(() => again('90초 동안 소식 없음'), 90e3); };
-  function connect(url, tk, hops) {
-    req0 = https.get(url, { headers: { Accept: 'text/event-stream', Authorization: `Bearer ${tk}` } }, (res) => {
-      if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && hops < 3) { res.resume(); req0 = null; return connect(res.headers.location, tk, hops + 1); }
+  const pet = (g) => { if (g !== gen) return; clearTimeout(dog); dog = setTimeout(() => { if (g === gen) again('90초 동안 소식 없음'); }, 90e3); };
+  function connect(url, tk, hops, g) {
+    const mine = () => g === gen;
+    const r = https.get(url, { headers: { Accept: 'text/event-stream', Authorization: `Bearer ${tk}` } }, (res) => {
+      if (!mine()) { res.resume(); return; }
+      if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && hops < 3) { res.resume(); return connect(res.headers.location, tk, hops + 1, g); }
       if (res.statusCode !== 200) { res.resume(); if (res.statusCode === 401) tok.exp = 0; return again(`응답 ${res.statusCode}`); }
       res.setEncoding('utf8');
       let buf = '';
-      pet();
+      pet(g);
       res.on('data', (chunk) => {
-        pet();
+        if (!mine()) return;
+        pet(g);
         buf += chunk;
         let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
@@ -150,21 +156,24 @@ function listen(p, { onData, onState = () => {} } = {}) {
           else if (ev === 'cancel') { tok.exp = 0; again('서버가 끊음(권한)'); return; }
         }
       });
-      res.on('end', () => again('서버가 연결을 닫음'));
-      res.on('error', (e) => again('읽기 오류 ' + String(e.code || e.message).slice(0, 60)));
+      res.on('end', () => { if (mine()) again('서버가 연결을 닫음'); });
+      res.on('error', (e) => { if (mine()) again('읽기 오류 ' + String(e.code || e.message).slice(0, 60)); });
     });
-    req0.on('error', (e) => again('연결 오류 ' + String(e.code || e.message).slice(0, 60)));
+    r.on('error', (e) => { if (mine()) again('연결 오류 ' + String(e.code || e.message).slice(0, 60)); });
+    req0 = r;
   }
   async function open() {
     if (closed) return;
     let tk;
     try { tk = await token(); } catch (e) { return again(String(e.message).slice(0, 80)); }
-    connect(urlOf(p), tk, 0);
-    clearTimeout(renew);
-    renew = setTimeout(() => again('토큰 바꾸러 다시 붙기'), 50 * 60e3);
+    if (closed) return;
+    stop(); // 혹시 남은 연결이 있으면 닫고 새 세대
+    const g = gen;
+    connect(urlOf(p), tk, 0, g);
+    renew = setTimeout(() => { if (g === gen) again('토큰 바꾸러 다시 붙기'); }, 50 * 60e3);
   }
   open();
-  return { close() { closed = true; stop(); }, tree: () => tree, ready: () => ready };
+  return { close() { closed = true; clearTimeout(pending); stop(); }, tree: () => tree, ready: () => ready, _open: () => (req0 ? 1 : 0) };
 }
 
 module.exports = { available, token, get, update, listen, apply, urlOf, calls: () => calls };
