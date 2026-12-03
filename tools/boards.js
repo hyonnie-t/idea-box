@@ -64,7 +64,7 @@ function schedDoc(rows, mtime, now) {
 
 // 읽기·쓰기. fb = { get(path) → 값, update(path, obj) }. 같은 내용은 다시 안 쓴다(지난번 쓴 것을 기억).
 const last = { pc: '', schedAt: 0 };
-function sync({ root, pc, uid, fb, dry = false, now = Date.now() }) {
+async function sync({ root, pc, uid, fb, dry = false, now = Date.now() }) { // fb.get·update는 값이나 Promise(실행기 REST, 2026-11-30)
   const out = { pc: 'same', sched: 'same' };
   const base = `/users/${uid}/ideaBoards`;
   // ① 세션
@@ -85,7 +85,7 @@ function sync({ root, pc, uid, fb, dry = false, now = Date.now() }) {
     // 같은 목록이어도 30분에 한 번은 at을 새로 찍는다(앱이 «N분 전 기준»으로 낡음을 보이게)
     if (sig !== last.pc || now - (last.pcAt || 0) > 30 * 60e3) {
       if (dry) out.pc = doc;
-      else { fb.update(base + '/pc', { [pc]: doc }); out.pc = 'wrote'; }
+      else { await fb.update(base + '/pc', { [pc]: doc }); out.pc = 'wrote'; }
       last.pc = sig; last.pcAt = now;
     }
   } else out.pc = 'none';
@@ -100,8 +100,8 @@ function sync({ root, pc, uid, fb, dry = false, now = Date.now() }) {
     const doc = schedDoc(rows, mtime, now);
     if (dry) out.sched = doc;
     else {
-      const remote = Number(fb.get(base + '/sched/at')) || 0;
-      if (mtime > remote) { fb.update(base, { sched: doc }); out.sched = 'wrote'; } else out.sched = 'older';
+      const remote = Number(await fb.get(base + '/sched/at')) || 0;
+      if (mtime > remote) { await fb.update(base, { sched: doc }); out.sched = 'wrote'; } else out.sched = 'older';
     }
     last.schedAt = mtime;
   }
@@ -142,7 +142,6 @@ if (require.main === module) {
   } else if (process.argv.includes('--dry')) {
     const root = path.resolve(__dirname, '..', '..', '..');
     const fb = { get: () => 0, update: () => {} };
-    const r = sync({ root, pc: process.env.COMPUTERNAME || require('os').hostname(), uid: 'x', fb, dry: true });
-    console.log(JSON.stringify(r, null, 1));
+    sync({ root, pc: process.env.COMPUTERNAME || require('os').hostname(), uid: 'x', fb, dry: true }).then((r) => console.log(JSON.stringify(r, null, 1)));
   }
 }

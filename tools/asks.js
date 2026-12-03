@@ -187,10 +187,11 @@ function sync({ all, dry = false } = {}) {
   return { ...sum, items, updates };
 }
 // 시킨 물을 것 하나만 바로 답 적기(실행기가 세션을 열기 직전에)
-function writeOne(id, x) {
+// push: 쓰기 방법(실행기는 REST로 넘김, 2026-11-30). 없으면 firebase CLI
+function writeOne(id, x, push = pushUpdates) {
   if (!x || !x.src || !x.a) return 'none';
   const r = writeAnswer({ id, ...x }, collect(), false);
-  if (r !== 'missing') pushUpdates({ [`${id}/aw`]: Date.now(), [`${id}/awa`]: x.a });
+  if (r !== 'missing') push({ [`${id}/aw`]: Date.now(), [`${id}/awa`]: x.a });
   return r;
 }
 const summary = (s) => `물을 것: 열림 ${s.open + s.add} · 새로 올림 ${s.add} · 닫음 ${s.close}${s.reopen ? ` · 다시 엶 ${s.reopen}` : ''} · 답 적음 ${s.write}${s.missing ? ` · 못 적음 ${s.missing}` : ''}`
