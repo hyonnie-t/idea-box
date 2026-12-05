@@ -147,7 +147,7 @@ const REST = !process.argv.includes('--cli') && !!rt && rt.available();
 const REST_WHY = process.argv.includes('--cli') ? '--cli로 켬' : !rt ? 'rtdb.js 없음' : 'REST 못 씀: 로그인·firebase-tools·Node 18 확인';
 function fbcli(args) {
   const r = spawnSync(NPX, ['--yes', 'firebase-tools', ...args, '--project', PROJECT], {
-    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', windowsHide: true, timeout: 90000, env: { ...process.env, MSYS_NO_PATHCONV: '1' }, // 멈춘 firebase 명령이 실행기 전체를 세우지 않게
+    encoding: 'utf8', cwd: os.tmpdir(), maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', windowsHide: true, timeout: 90000, env: { ...process.env, MSYS_NO_PATHCONV: '1' }, // 멈춘 firebase 명령이 실행기 전체를 세우지 않게
   });
   if (r.status !== 0) throw new Error((r.stderr || r.stdout || '').trim().split('\n').slice(-2).join(' '));
   return r.stdout;
