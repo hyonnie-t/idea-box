@@ -37,7 +37,7 @@ function writeSave(o) { try { fs.writeFileSync(SAVE, JSON.stringify({ ...o, at: 
 
 function fbcli(args, soft = false) {
   const r = spawnSync(NPX, ['--yes', 'firebase-tools', ...args, '--project', PROJECT], {
-    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', env: { ...process.env, MSYS_NO_PATHCONV: '1' },
+    encoding: 'utf8', cwd: os.tmpdir(), maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', env: { ...process.env, MSYS_NO_PATHCONV: '1' },
   });
   if (r.status !== 0 && soft) return null; // 사진 받기 실패는 목록을 끊지 않는다
   if (r.status !== 0) {

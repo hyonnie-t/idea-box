@@ -37,7 +37,7 @@ const OUT_FILE = STYLE_DIR && path.join(STYLE_DIR, '문장고르기', '결과.js
 
 function fbcli(args) {
   const r = spawnSync(NPX, ['--yes', 'firebase-tools', ...args, '--project', PROJECT], {
-    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', env: { ...process.env, MSYS_NO_PATHCONV: '1' },
+    encoding: 'utf8', cwd: os.tmpdir(), maxBuffer: 64 * 1024 * 1024, shell: process.platform === 'win32', env: { ...process.env, MSYS_NO_PATHCONV: '1' },
   });
   if (r.status !== 0) {
     const err = (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join('\n');
