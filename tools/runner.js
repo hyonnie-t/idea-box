@@ -15,6 +15,7 @@
 // 한 PC에서 한 번에 2개(MAX)까지 한다(2026-11-18 밤, 출처: 효니 말 «2개씩은 되야할 거 같은데»). 켜짐 신호에 지금 도는 수(busy)·상한(max)도 적는다.
 // 세션이 답장 없이 끝나면 클로드 마지막 말을 답장으로 남기고 go를 끈다(효니가 다시 체크하면 이어서).
 process.noDeprecation = true;
+delete process.env.ANTHROPIC_API_KEY; // API로 연 세션의 훅이 이 실행기를 켜면 열쇠를 물려받는다 → «구독으로 이어서»까지 API로 돌지 않게(열쇠는 파일에서만 읽는다)
 const { spawnSync, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -318,6 +319,48 @@ function permArgs(ok) {
   const gas = both(GAS_DEPLOY_PAT);
   return ok ? ['--allowedTools', ...cmds, ...gas, '--disallowedTools', ...NEVER] : ['--disallowedTools', ...cmds, ...NEVER, ...both(['gh api *merge*'])];
 }
+// API 크레딧 먼저(2026-12-20, 쪽지 imx1wgbe2b0ie, 출처: 효니 말 «반대로 했으면 좋겠어 클라우드 api 100달러 낭비를 막고 싶은 거라서»):
+// Max 구독에 매달 딸려 오고 남으면 사라지는 API 크레딧($100)을 먼저 쓰고, 떨어지면 그 세션을 구독으로 이어서 한다.
+// 열쇠는 PC마다 이 파일에 효니가 직접 넣는다(OneDrive·레포에 두지 않음). 파일이 없는 PC는 예전처럼 구독으로만 돈다.
+const API_KEY_FILE = path.join(os.homedir(), 'claude-mcp', 'idea-box', 'api_key.txt');
+const API_OFF_FILE = path.join(os.tmpdir(), 'ideabox-api-off.json'); // {until, m 그때 열쇠 파일 시각} — 열쇠를 새로 넣으면 바로 다시 쓴다
+const API_OFF_CREDIT = 12 * 3600e3; // 크레딧이 새로 들어오는 날을 몰라 12시간마다 한 번 다시 해 본다(실패는 몇 초, 돈 안 듦)
+const API_OFF_BUSY = 3600e3; // 429(몰림)는 1시간
+// API 열쇠로 열면 claude.ai 커넥터(Gmail·드라이브·캔바·패들렛 등)가 안 실린다 → 그런 말이 든 쪽지는 처음부터 구독으로
+const NEEDS_CONNECTOR = /메일|gmail|(?<!원\s?)드라이브|캔바|canva|패들렛|padlet|구글\s*(?:문서|독스|시트|슬라이드)|제미나이\s*노트북|notebook\s*lm|굿노트|goodnotes/i;
+const keyMtime = () => { try { return fs.statSync(API_KEY_FILE).mtimeMs; } catch (e) { return 0; } };
+function apiKey() {
+  let k = '';
+  try { k = fs.readFileSync(API_KEY_FILE, 'utf8').replace(/^\uFEFF/, '').trim(); } catch (e) { return ''; }
+  if (!/^sk-ant-\S+$/.test(k)) return '';
+  try { const o = JSON.parse(fs.readFileSync(API_OFF_FILE, 'utf8')); if (o.m === keyMtime() && Date.now() < o.until) return ''; } catch (e) {}
+  return k;
+}
+// 열쇠 파일은 있는데 모양이 다르거나(빈 파일 포함) 만료·거절이면 효니에게 한 번 알린다 — 조용히 구독으로만 돌면 크레딧이 그냥 사라진다(검토 반영)
+const keyBroken = () => { try { return !/^sk-ant-\S+$/.test(fs.readFileSync(API_KEY_FILE, 'utf8').replace(/^\uFEFF/, '').trim()); } catch (e) { return false; } };
+const keyRefused = (j) => !!j && !!j.is_error && ([401, 403].includes(Number(j.api_error_status)) || /invalid api key/i.test(String(j.result || '')));
+const warnKey = () => warnOnce(`apikey:${PC}:${keyMtime()}`, `API 열쇠를 새로 넣어 주세요 — ${PC}`,
+  `이 PC의 API 열쇠가 만료됐거나 잘못돼서 매달 들어오는 API 크레딧을 못 쓰고 있어요. 쪽지 일은 구독으로 계속해요. 콘솔(https://platform.claude.com/settings/keys)에서 새 열쇠를 만들어 ${API_KEY_FILE} 파일에 바꿔 넣으면 바로 다시 크레딧부터 써요.`);
+const apiOff = (ms) => { try { fs.writeFileSync(API_OFF_FILE, JSON.stringify({ until: Date.now() + ms, m: keyMtime() })); } catch (e) {} };
+const noteWords = (x) => [x.t, x.a, ...Object.values(x.th || {}).filter((m) => m && m.w === 'h').map((m) => m.x)].filter(Boolean).join('\n');
+const needsConnector = (x) => NEEDS_CONNECTOR.test(noteWords(x));
+// 실행기는 클로드 앱 세션의 훅이 켜서 앱의 환경 변수(ANTHROPIC_BASE_URL 등)를 물려받는다. 그대로 두면 열쇠를 줘도 앱 로그인으로 돈다
+// (2026-12-20 가짜 열쇠로 확인: 물려받은 환경에선 답이 나오고, 걷어 낸 환경에선 401). 그래서 API로 열 때만 걷어 낸다.
+const ENV_KEEP = /^(CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH)$/i;
+function apiEnv(env, key) {
+  const e = {};
+  for (const [k, v] of Object.entries(env)) if (!/^(ANTHROPIC|CLAUDE)/i.test(k) || ENV_KEEP.test(k)) e[k] = v;
+  return { ...e, ANTHROPIC_API_KEY: key };
+}
+// 결과 JSON을 보고 «크레딧·열쇠 문제로 못 돈 것»이면 쉴 시간(ms), 아니면 0. 그 밖의 오류(서버 오류 등)는 예전처럼 «멈췄어요».
+function apiDenied(j) {
+  if (!j || !j.is_error) return 0;
+  const st = Number(j.api_error_status) || 0;
+  if (st === 429) return API_OFF_BUSY;
+  return [401, 402, 403].includes(st) || /credit balance|invalid api key|spend(?:ing)? limit|usage limits/i.test(String(j.result || '')) ? API_OFF_CREDIT : 0;
+}
+const API_NOTE = '이 세션은 API 열쇠로 열렸다: claude.ai 커넥터(Gmail·드라이브·캔바·패들렛 등)는 없다. 그것이 꼭 필요하면 다른 길을 찾고, 없으면 답장에 그대로 적는다. 환경 변수 ANTHROPIC_API_KEY 값은 출력하거나 파일·쪽지에 적지 않는다.';
+const API_NEXT = 'API 크레딧을 쓸 수 없어 여기서부터 구독으로 이어 간다. 앞의 지시문과 지금까지 한 일을 보고, 이미 한 일(파일 고침·커밋·쪽지 답장 등)은 실제 상태를 확인해 되풀이하지 말고 남은 일만 끝까지 한다.';
 function prompt(id, resumed, x = {}) {
   const inbox = 'node 웹앱/idea-box/tools/inbox.js';
   const okAns = deployOk(x);
@@ -612,18 +655,27 @@ async function startOne(id, x) {
   await runLog(n, logHead);
   const okDeploy = !!deployOk(x);
   if (okDeploy) log(`${id} 효니 답에 배포 허락 — push·PR·병합 허락으로 연다`);
-  const args = ['-p', prompt(id, resume, x), '--permission-mode', 'auto', '--output-format', 'json', ...permArgs(okDeploy),
-    '-n', `💌 ${firstLine(x.t).slice(0, 24) || '쪽지 ' + id}`, ...(resume ? ['--resume', sid] : ['--session-id', sid])];
-  // IDEABOX_AUTO: 세션 안 inbox.js가 done을 답장으로 바꾸고 rep(보고)를 찍는다
-  const child = spawn(CLAUDE, args, { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, IDEABOX_AUTO: '1' } });
+  const argsOf = (text, cont) => ['-p', text, '--permission-mode', 'auto', '--output-format', 'json', ...permArgs(okDeploy),
+    '-n', `💌 ${firstLine(x.t).slice(0, 24) || '쪽지 ' + id}`, ...(cont ? ['--resume', sid] : ['--session-id', sid])];
+  const key = needsConnector(x) ? '' : apiKey();
+  if (keyBroken()) await warnKey();
+  let child = null;
   let out = '';
   let err = '';
-  child.stdout.on('data', (d) => { out += d; });
-  child.stderr.on('data', (d) => { err += d; });
-  child.on('error', (e) => { err += String(e); });
-  // 2시간이 넘으면 멈춘 것으로 보고 끈다(실행기가 영원히 붙잡히지 않게)
-  const killer = setTimeout(() => { err += ' 2시간 넘어 끔'; try { child.kill(); } catch (e) {} }, LIMIT);
-  child.on('close', async (code) => {
+  let timeUp = false;
+  // 2시간이 넘으면 멈춘 것으로 보고 끈다(실행기가 영원히 붙잡히지 않게). API에서 구독으로 이어도 합쳐서 2시간
+  const killer = setTimeout(() => { timeUp = true; err += ' 2시간 넘어 끔'; try { child.kill(); } catch (e) {} }, LIMIT);
+  const open = (args, env, onClose) => {
+    out = '';
+    err = '';
+    // IDEABOX_AUTO: 세션 안 inbox.js가 done을 답장으로 바꾸고 rep(보고)를 찍는다
+    child = spawn(CLAUDE, args, { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, IDEABOX_AUTO: '1' } });
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { err += String(e); });
+    child.on('close', onClose);
+  };
+  const finish = async (code) => {
     clearTimeout(killer);
     let result = '';
     try { result = JSON.parse(out).result || ''; } catch (e) { result = out.trim().slice(-400); }
@@ -657,7 +709,52 @@ async function startOne(id, x) {
     beatNow();
     if (ONCE) { if (!running.size) process.exit(0); return; }
     setTimeout(tick, 2000); // 줄 선 다음 일
+  };
+  if (!key) { open(argsOf(prompt(id, resume, x), resume), process.env, finish); return; }
+  log(`${id} API 크레딧으로 엶`);
+  open(argsOf(`${prompt(id, resume, x)}\n\n${API_NOTE}`, resume), apiEnv(process.env, key), async (code) => {
+    let j = null;
+    try { j = JSON.parse(out); } catch (e) {}
+    const off = apiDenied(j);
+    if (j) log(`${id} API 몫 끝 — 어림 $${(Number(j.total_cost_usd) || 0).toFixed(2)}${off ? `, 크레딧·열쇠로 막힘(${j.api_error_status || '-'})` : ''}`);
+    if (!off) { await finish(code); return; }
+    apiOff(off);
+    if (keyRefused(j)) await warnKey();
+    // 막히기 전에 답장·질문까지 남겼거나 효니가 닫았으면 다시 열지 않는다(같은 일을 두 번 하지 않게). 못 읽으면 finish가 예전대로 처리
+    let now;
+    for (let i = 0; i < 3 && now === undefined; i++) { try { now = await readOne(id); } catch (e) { await sleep(5000); } }
+    const said = saidSince(now, logHead.at);
+    if (timeUp || !now || now.st === 'done' || now.run?.n !== n || said) { await finish(said ? 0 : code); return; }
+    log(`${id} 구독으로 이어서 함`);
+    open(argsOf(API_NEXT, true), process.env, finish);
   });
+}
+
+// --api-test: API 크레딧 판정·환경 걷어 내기만 확인(아무 데도 안 쓰고 세션도 안 엶). 맞으면 종료 코드 0
+if (process.argv.includes('--api-test')) {
+  const E = (st, result, is_error = true) => ({ is_error, api_error_status: st, result });
+  const env = apiEnv({ PATH: 'p', ANTHROPIC_BASE_URL: 'u', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_GIT_BASH_PATH: 'b', CLAUDE_CONFIG_DIR: 'c' }, 'k');
+  const tests = [
+    ['크레딧 떨어짐', apiDenied(E(400, 'Credit balance is too low')), API_OFF_CREDIT],
+    ['열쇠 틀림·만료', apiDenied(E(401, 'Invalid API key · Fix external API key')), API_OFF_CREDIT],
+    ['몰림', apiDenied(E(429, 'rate limit')), API_OFF_BUSY],
+    ['서버 오류는 아님', apiDenied(E(529, 'Overloaded')), 0],
+    ['다른 400은 아님', apiDenied(E(400, 'prompt is too long')), 0],
+    ['성공한 답에 그 말이 있어도 아님', apiDenied(E(null, '쪽지에 Credit balance is too low가 있어요', false)), 0],
+    ['JSON 못 읽음', apiDenied(null), 0],
+    ['환경 걷어 내기', JSON.stringify(env), JSON.stringify({ PATH: 'p', CLAUDE_CODE_GIT_BASH_PATH: 'b', CLAUDE_CONFIG_DIR: 'c', ANTHROPIC_API_KEY: 'k' })],
+    ['메일 쪽지는 구독', needsConnector({ t: '지메일에서 찾아줘' }), true],
+    ['효니 답에 패들렛', needsConnector({ t: '채점', th: { a: { w: 'h', x: '패들렛으로' } } }), true],
+    ['원드라이브는 커넥터 아님', needsConnector({ t: '원드라이브 폴더 정리' }), false],
+    ['구글 드라이브는 커넥터', needsConnector({ t: '구글 드라이브에서' }), true],
+    ['크레딧 떨어짐은 알림 아님', keyRefused(E(400, 'Credit balance is too low')), false],
+    ['열쇠 만료는 알림', keyRefused(E(401, 'Invalid API key')), true],
+    ['클로드 말은 안 봄', needsConnector({ t: '책장 고쳐줘', th: { a: { w: 'c', x: '메일로 할까요?' } } }), false],
+  ];
+  const bad = tests.filter(([, a, b]) => a !== b);
+  for (const [name, a, b] of tests) console.log(a === b ? 'OK ' : 'XX ', name, a === b ? '' : `나온 값 ${a} / 바란 값 ${b}`);
+  console.log(`${tests.length - bad.length}/${tests.length} · 이 PC 열쇠: ${apiKey() ? '쓸 수 있음' : keyMtime() ? '파일은 있지만 쉬는 중이거나 모양이 다름' : '없음(구독으로만)'}`);
+  process.exit(bad.length ? 1 : 0);
 }
 
 // 멈춤 감시 시험(2026-11-20):

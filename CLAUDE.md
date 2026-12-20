@@ -399,6 +399,7 @@
 | 움직임 | 카드 들어올 때 rise, 고르면 위로(ab)·옆으로(sc) 빠짐, 밀 때 테두리 색, 줄인 움직임 설정이면 끔 | `css/app.css` `.st-*` |
 
 ## 막히는 곳
+- 시킨 일은 API 크레딧 먼저(2026-12-20, 출처: 효니 말 «반대로 했으면 좋겠어 클라우드 api 100달러 낭비를 막고 싶은 거라서»): PC마다 `%USERPROFILE%\claude-mcp\idea-box\api_key.txt`에 콘솔 열쇠가 있으면 실행기가 그 열쇠로 세션을 열고, 크레딧이 떨어지면 같은 세션을 구독으로 이어 한다(12시간 쉬었다 다시 해 봄, 열쇠 파일을 바꾸면 바로). 파일이 없으면 구독으로만. 메일·드라이브·캔바·패들렛 등 커넥터 말이 든 쪽지는 처음부터 구독(API 열쇠로는 claude.ai 커넥터가 안 실림). 열쇠가 만료되면 알림 쪽지 한 번. API로 열 땐 물려받은 `ANTHROPIC*`·`CLAUDE*` 환경 변수를 걷어 낸다(안 걷으면 앱 로그인으로 돎). 시험 `--api-test`.
 - firebase CLI는 실행한 폴더에 `firebase-debug.log`를 남긴다 → 교사업무(OneDrive)에서 돌리면 PC마다 «firebase-debug-PC이름-N.log» 충돌 사본이 쌓임. 실행기는 TEMP에서 켜고(`sync-pc.ps1`), 도구 `fbcli`를 고칠 땐 `cwd: os.tmpdir()`을 넣는다 (2026-11-30)
 - 시킨 일 자동 세션(`claude -p`)은 상점 실제 등록(`상점.ps1 -Go`)을 못 한다 — danger-guard 훅의 «묻기»를 띄울 창이 없어 거절됨(효니가 «등록해»라고 답해도 같음, 배포처럼 `--allowedTools`로 풀리지 않음) → 자동 세션은 미리보기까지 하고 «학교 PC 대화 세션에서 "쪽지 <id> 상점 등록해"»를 첫 질문부터 안내한다 (2026-11-23·2026-11-30)
 - 실행기는 sync-pc.ps1이 main 체크아웃(`웹앱\idea-box\tools\runner.js`)을 켠다. worktree에서 고친 판은 병합·main pull 뒤 OneDrive로 PC마다 내려오고, 도는 옛 실행기는 일이 없을 때 `restartIfChanged`로 스스로 새 판이 된다(`WATCHED`: runner·boards·rtdb·asks — 2026-11-30 이 PC에서 확인). 급하면 그 PC에서 실행기 node를 끄고 sync-pc를 다시 돌린다 (2026-11-30)
