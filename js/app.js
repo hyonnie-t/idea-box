@@ -47,6 +47,10 @@ let closedGroups = new Set();
 let firstFold = false;
 const openRows = new Set();
 const openDone = new Set();
+// 긴 대화를 다 펼친 쪽지(화면에서만 기억). 판 펼침에선 마지막 말 SHOW_LAST개만 보이고 앞은 접는다(2026-12-21)
+const openThreads = new Set();
+const SHOW_LAST = 2;
+let freshThread = null; // 방금 편 쪽지 — 다시 그릴 때마다 깜빡이지 않게 한 번만 스르르
 
 // ---------- 저장 도우미 ----------
 const ls = {
@@ -78,7 +82,7 @@ function demoStore() {
     d9: { t: '위시리스트 앱 가격 알림 넣어 줘', at: now - 3600e3 * 6, tag: '일반', st: 'seen', go: now - 1800e3, run: { pc: 'USER', at: now - 1800e3, n: 'wait' } },
     d4: { t: '책장 표지 색을 좀 더 따뜻하게 바꾸고 싶어', at: now - 86400e3 * 3, tag: '책장', st: 'seen', ask: true, again: true, re: '두 가지만 정해 주세요.\n① «따뜻하게»는 어느 쪽이에요? [귤색 / 바랜 종이색 / 둘 다 섞기]\n② 다크 모드도 같이 바꿀까요? [같이 / 밝은 화면만]', rat: now - 86400e3 * 2 },
     d5: { t: '시간표 위젯 글씨가 작아\n폰에서 보면 한눈에 안 들어와', at: now - 86400e3 * 4, tag: '시간표', st: 'seen', re: '좋아요. 18px로 키워 두고 작업 현황에 올렸어요.', rat: now - 86400e3 * 2,
-      th: { m1: { w: 'c', x: '얼마나 키울까요? [16px / 18px / 20px]', at: now - 86400e3 * 3, q: true }, m2: { w: 'h', x: '18px', at: now - 86400e3 * 2.5 }, m3: { w: 'c', x: '좋아요. 18px로 키워 두고 작업 현황에 올렸어요.', at: now - 86400e3 * 2 } }, hat: now - 86400e3 * 2.5 },
+      th: { m0: { w: 'c', x: '어느 위젯 말인가요? 앱 안 오늘 칸인가요, 폰 홈 화면 위젯인가요?', at: now - 86400e3 * 3.8, q: true }, m0b: { w: 'h', x: '폰 홈 화면 위젯', at: now - 86400e3 * 3.5 }, m1: { w: 'c', x: '얼마나 키울까요? [16px / 18px / 20px]', at: now - 86400e3 * 3, q: true }, m2: { w: 'h', x: '18px', at: now - 86400e3 * 2.5 }, m3: { w: 'c', x: '좋아요. 18px로 키워 두고 작업 현황에 올렸어요.', at: now - 86400e3 * 2 } }, hat: now - 86400e3 * 2.5 },
     d8: { t: '책장 앱 검색창 글씨 크기 키워 줘', at: now - 3600e3 * 3, tag: '책장', st: 'seen', go: now - 600e3, run: { pc: 'CHAN', at: now - 300e3, n: 'aa11bb22' } },
     // 시킨 일이 끝나 보고한 것(rep) — 열면 «🔔 클로드가 다 했어요» 창
     d10: { t: '전세 대출 최대 한도 계산해 줘', at: now - 3600e3 * 7, tag: '일반', st: 'seen', rep: now - 120e3, sid: 'demo', spc: 'CHAN', re: '최대 3억 2천만 원까지 가능해요.\n① 은행 전세대출 2억 4천\n② 공제회 신용대출 8천\n계산 파일: 클로드작업/산출물/개인생활/전세한도.md', rat: now - 120e3 },
@@ -715,12 +719,18 @@ function parseQs(text) {
 }
 // 말풍선들. 지금 묻는 중인 질문(ask 켜짐 + 마지막 클로드 말)만 귤색으로
 let freshMsg = null; // 방금 보낸 내 답(키) — 한 번 떠오르는 움직임
-function threadHtml(x) {
-  const list = threadOf(x);
-  if (!list.length) return '';
-  const lastC = list.filter((m) => m.w === 'c').at(-1);
+// fold: 판 펼침에서 앞 대화를 접을지(2026-12-21, 출처: 효니 말 «스크롤 쭉 내리면서 대화흐름 봐야해서 불편해», «두 개 정도만 보여주고 접어준 다음에 클릭해서 들어가면 전체 다 볼 수 있게»).
+// 마지막 SHOW_LAST개(지금 답할 말)는 늘 보이고 앞은 «앞 대화 N개 보기» 단추로 편다. 하나만 숨게 되면 접지 않는다. 찾는 중엔 접지 않는다. 답하기 창은 늘 전체.
+function threadHtml(x, fold = false) {
+  const all = threadOf(x);
+  if (!all.length) return '';
+  const lastC = all.filter((m) => m.w === 'c').at(-1);
   const asking = isAsk(x);
-  return `<ol class="thread">${list.map((m) => {
+  const hidden = fold && !query.trim() && all.length > SHOW_LAST + 1 ? all.length - SHOW_LAST : 0;
+  const opened = !!hidden && openThreads.has(x.id);
+  const list = hidden && !opened ? all.slice(-SHOW_LAST) : all;
+  const btn = hidden ? `<button type="button" class="th-fold" data-act="thfold" aria-expanded="${opened}">${opened ? '앞 대화 접기' : `앞 대화 ${hidden}개 보기`}</button>` : '';
+  return `${btn}<ol class="thread${opened && freshThread === x.id ? ' th-open' : ''}">${list.map((m) => {
     const now = asking && m === lastC;
     const cls = m.w === 'h' ? 'msg me' : `msg cl${now ? ' is-ask' : ''}`;
     const who = m.w === 'h' ? '내 답' : now ? '❓ 클로드가 물어요' : m.q ? '클로드가 물었어요' : '클로드';
@@ -887,7 +897,7 @@ function row(x) {
       ${rest ? `<p class="text">${esc(rest)}</p>` : ''}
       ${src}
       ${ph.length ? `<div class="thumbs">${ph.map((k, i) => `<button type="button" class="thumb" data-act="pic" data-k="${esc(k)}" data-i="${i}" aria-label="사진 ${i + 1} 크게 보기"><img alt="" data-pic="${esc(x.id)}/${esc(k)}"></button>`).join('')}</div>` : ''}
-      ${threadHtml(x)}
+      ${threadHtml(x, true)}
       <div class="row"><span class="tmeta">${groupOf(x.tag).key !== x.tag && !x.src ? `${esc(x.tag || '일반')} · ` : ''}${when(x.at)}${x.ed ? ' · 고침' : ''}${x.pending || x.src ? '' : ` · ${STATES[x.st] || ''}`}</span><span class="acts">${x.pending ? '' : `${editBtn}${x.src ? '' : done ? '<button type="button" data-act="reopen">다시 열기</button>' : '<button type="button" data-act="done">끝남으로</button>'}`}${x.src ? '' : '<button type="button" class="del" data-act="del">지우기</button>'}</span></div>
     </div>` : '';
   return `<li class="trow${done ? ' is-done' : ''}${go ? ' is-go' : ''}${ask ? ' is-ask' : ''}${x.hot && !done ? ' is-hot' : ''}${expanded ? ' open' : ''}" data-id="${esc(x.id)}">
@@ -912,6 +922,14 @@ function onBoardClick(e) {
     const tag = b.closest('.group').dataset.tag;
     openDone.has(tag) ? openDone.delete(tag) : openDone.add(tag);
     return render();
+  }
+  if (act === 'thfold') {
+    const id = b.closest('[data-id]').dataset.id;
+    openThreads.has(id) ? openThreads.delete(id) : openThreads.add(id);
+    freshThread = id;
+    render();
+    freshThread = null;
+    return;
   }
   if (act === 'expand') {
     const id = b.closest('[data-id]').dataset.id;
