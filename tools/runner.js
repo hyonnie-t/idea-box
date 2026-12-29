@@ -319,6 +319,9 @@ function permArgs(ok) {
   const gas = both(GAS_DEPLOY_PAT);
   return ok ? ['--allowedTools', ...cmds, ...gas, '--disallowedTools', ...NEVER] : ['--disallowedTools', ...cmds, ...NEVER, ...both(['gh api *merge*'])];
 }
+// 지금은 구독으로만(2026-12-29, 출처: 효니 말 «이제 max 요금제 안 써서 api 없어 코드쪽 토큰 나눠쓰게 다시 고쳐주ㅗ»): 매달 크레딧은 Max에 딸려 오던 것이라 이제 없다.
+// 끄면 열쇠 파일이 있어도 읽지 않고 처음부터 구독으로 연다. 다시 Max를 쓰면 true로만 바꾸면 아래 방식이 그대로 돈다.
+const USE_API = false;
 // API 크레딧 먼저(2026-12-20, 쪽지 imx1wgbe2b0ie, 출처: 효니 말 «반대로 했으면 좋겠어 클라우드 api 100달러 낭비를 막고 싶은 거라서»):
 // Max 구독에 매달 딸려 오고 남으면 사라지는 API 크레딧($100)을 먼저 쓰고, 떨어지면 그 세션을 구독으로 이어서 한다.
 // 열쇠는 PC마다 이 파일에 효니가 직접 넣는다(OneDrive·레포에 두지 않음). 파일이 없는 PC는 예전처럼 구독으로만 돈다.
@@ -332,6 +335,7 @@ const NEEDS_CONNECTOR = /메일|gmail|(?<!원\s?)드라이브|캔바|canva|패�
 const keyMtime = () => { try { return fs.statSync(API_KEY_FILE).mtimeMs; } catch (e) { return 0; } };
 // 열쇠와 그때 파일 시각을 같이 준다 — 도는 사이 열쇠를 바꿔도 옛 열쇠의 실패가 새 열쇠를 쉬게 하지 않게
 function apiKey() {
+  if (!USE_API) return { k: '', m: 0, why: '' };
   const m = keyMtime();
   let k = '';
   try { k = fs.readFileSync(API_KEY_FILE, 'utf8').replace(/^\uFEFF/, '').trim(); } catch (e) { return { k: '', m, why: '' }; }
@@ -340,7 +344,7 @@ function apiKey() {
   return { k, m, why: '' };
 }
 // 열쇠 파일은 있는데 모양이 다르거나(빈 파일 포함) 만료·거절이면 효니에게 한 번 알린다 — 조용히 구독으로만 돌면 크레딧이 그냥 사라진다(검토 반영)
-const keyBroken = () => { try { return !/^sk-ant-\S+$/.test(fs.readFileSync(API_KEY_FILE, 'utf8').replace(/^\uFEFF/, '').trim()); } catch (e) { return false; } };
+const keyBroken = () => { if (!USE_API) return false; try { return !/^sk-ant-\S+$/.test(fs.readFileSync(API_KEY_FILE, 'utf8').replace(/^\uFEFF/, '').trim()); } catch (e) { return false; } };
 const keyRefused = (j) => !!j && !!j.is_error && ([401, 403].includes(Number(j.api_error_status)) || /invalid api key/i.test(String(j.result || '')));
 const warnKey = (m) => warnOnce(`apikey:${PC}:${m}`, `API 열쇠를 새로 넣어 주세요 — ${PC}`,
   `이 PC의 API 열쇠가 만료됐거나 잘못돼서 매달 들어오는 API 크레딧을 못 쓰고 있어요. 쪽지 일은 구독으로 계속해요. 콘솔(https://platform.claude.com/settings/keys)에서 새 열쇠를 만들어 ${API_KEY_FILE} 파일에 바꿔 넣으면 바로 다시 크레딧부터 써요.`);
@@ -776,7 +780,7 @@ if (process.argv.includes('--api-test')) {
   ];
   const bad = tests.filter(([, a, b]) => a !== b);
   for (const [name, a, b] of tests) console.log(a === b ? 'OK ' : 'XX ', name, a === b ? '' : `나온 값 ${a} / 바란 값 ${b}`);
-  console.log(`${tests.length - bad.length}/${tests.length} · 이 PC 열쇠: ${apiKey().k ? '쓸 수 있음' : keyMtime() ? '파일은 있지만 쉬는 중이거나 모양이 다름' : '없음(구독으로만)'}`);
+  console.log(`${tests.length - bad.length}/${tests.length} · 이 PC 열쇠: ${!USE_API ? '안 씀(구독으로만, USE_API = false)' : apiKey().k ? '쓸 수 있음' : keyMtime() ? '파일은 있지만 쉬는 중이거나 모양이 다름' : '없음(구독으로만)'}`);
   process.exit(bad.length ? 1 : 0);
 }
 
